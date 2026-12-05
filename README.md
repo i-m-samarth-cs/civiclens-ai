@@ -248,5 +248,4 @@ With **CivicSnap**, a citizen takes one photo in English, Hindi, or Marathi; Goo
 ## License
 
 MIT License — see [LICENSE](./LICENSE).
-#   c i v i c l e n s - a i  
- 
+#
