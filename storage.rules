@@ -1,0 +1,10 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Uploads are validated (magic-byte check, size cap, EXIF stripping) and stored by the backend.
+    match /uploads/{fileName} {
+      allow read: if false;
+      allow write: if false;
+    }
+  }
+}

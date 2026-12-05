@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All mutations are performed by the verified Express backend using Firebase Admin SDK
+    // so input validation, atomic voting, priority recalculation, and role checks cannot be bypassed.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOfficer() {
+      return isSignedIn() && request.auth.token.role == 'officer';
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isOfficer());
+      allow write: if false; // Managed via trusted backend
+    }
+
+    match /issues/{issueId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /evidence/{evidenceId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /statusHistory/{historyId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /repairVerifications/{verificationId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /votes/{voteId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /follows/{followId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /verificationVotes/{voteId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+  }
+}
