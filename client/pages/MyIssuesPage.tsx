@@ -1,12 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { PublicCivicIssue } from '@shared/types';
-import {
-  FileText,
-  Trash2,
-  UploadCloud,
-  WifiOff,
-} from 'lucide-react';
+import { FileText, Trash2, UploadCloud, WifiOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { STRINGS } from '../lib/i18n';
 import {
   deleteOfflineDraft,
   listOfflineDrafts,
@@ -27,7 +23,10 @@ export function MyIssuesPage({
   onToggleSupport,
   onResumeOfflineDraft,
 }: MyIssuesPageProps) {
-  const { user, openAuthModal } = useAuth();
+  const { user, language, openAuthModal } = useAuth();
+  const m = STRINGS[language].myReports;
+  const authStrings = STRINGS[language].auth;
+
   const [tab, setTab] = useState<'reported' | 'supported' | 'following' | 'drafts'>(
     'reported'
   );
@@ -60,10 +59,12 @@ export function MyIssuesPage({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <h1 className="text-lg font-semibold text-slate-900">My Issues</h1>
-        <p className="text-xs text-slate-500">
-          Track complaints you reported, supported, or follow, plus locally saved offline drafts.
+      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+          {m.title}
+        </h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {m.subtitle}
         </p>
 
         <div className="mt-3 flex flex-wrap gap-2">
@@ -72,33 +73,33 @@ export function MyIssuesPage({
             onClick={() => setTab('reported')}
             className={`min-h-[38px] rounded-lg px-3 text-xs font-medium ${
               tab === 'reported'
-                ? 'bg-civic-500 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                ? 'bg-civic-500 text-white dark:bg-blue-600'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
             }`}
           >
-            Reported ({reported.length})
+            {m.reported} ({reported.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('supported')}
             className={`min-h-[38px] rounded-lg px-3 text-xs font-medium ${
               tab === 'supported'
-                ? 'bg-civic-500 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                ? 'bg-civic-500 text-white dark:bg-blue-600'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
             }`}
           >
-            Supported ({supported.length})
+            {m.supported} ({supported.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('following')}
             className={`min-h-[38px] rounded-lg px-3 text-xs font-medium ${
               tab === 'following'
-                ? 'bg-civic-500 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                ? 'bg-civic-500 text-white dark:bg-blue-600'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
             }`}
           >
-            Following ({following.length})
+            {m.following} ({following.length})
           </button>
           <button
             type="button"
@@ -108,27 +109,27 @@ export function MyIssuesPage({
             }}
             className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium ${
               tab === 'drafts'
-                ? 'bg-civic-500 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                ? 'bg-civic-500 text-white dark:bg-blue-600'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
             }`}
           >
             <WifiOff className="h-3.5 w-3.5" />
-            Offline Drafts ({drafts.length})
+            {m.drafts} ({drafts.length})
           </button>
         </div>
       </div>
 
       {tab !== 'drafts' && !user && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 text-center">
-          <p className="text-sm text-slate-700">
-            Sign in to view complaints you have reported, supported, or followed.
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-700 dark:text-slate-300">
+            {m.signInPrompt}
           </p>
           <button
             type="button"
             onClick={openAuthModal}
-            className="mt-3 min-h-[44px] rounded-lg bg-civic-500 px-5 py-2 text-sm font-semibold text-white hover:bg-civic-600"
+            className="mt-3 min-h-[44px] rounded-lg bg-civic-500 px-5 py-2 text-sm font-semibold text-white hover:bg-civic-600 dark:bg-blue-600"
           >
-            Sign In
+            {authStrings.title}
           </button>
         </div>
       )}
@@ -136,8 +137,8 @@ export function MyIssuesPage({
       {tab !== 'drafts' && user && (
         <div className="grid gap-3 md:grid-cols-2">
           {activeList.length === 0 ? (
-            <div className="col-span-full rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-              No complaints in this list yet.
+            <div className="col-span-full rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+              {m.emptyList}
             </div>
           ) : (
             activeList.map((iss) => (
@@ -155,26 +156,25 @@ export function MyIssuesPage({
       {tab === 'drafts' && (
         <div className="space-y-3">
           {drafts.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-              No offline drafts saved on this device.
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+              {m.noDrafts}
             </div>
           ) : (
             drafts.map((d) => (
               <div
                 key={d.id}
-                className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-white p-4 sm:flex-row sm:items-center"
+                className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-white p-4 dark:border-amber-800 dark:bg-slate-900 sm:flex-row sm:items-center"
               >
                 <div className="space-y-1">
-                  <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
                     <FileText className="h-3 w-3" />
-                    Saved Offline — Not Yet Submitted
+                    {m.draftBadge}
                   </span>
-                  <h3 className="text-sm font-semibold text-slate-900">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {d.title}
                   </h3>
-                  <p className="text-xs text-slate-600">
-                    {d.addressLabel} · Saved{' '}
-                    {new Date(d.createdAt).toLocaleString()}
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {d.addressLabel} · {new Date(d.createdAt).toLocaleString()}
                   </p>
                 </div>
 
@@ -182,16 +182,16 @@ export function MyIssuesPage({
                   <button
                     type="button"
                     onClick={() => onResumeOfflineDraft(d)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-civic-500 px-3.5 text-xs font-semibold text-white hover:bg-civic-600"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-civic-500 px-3.5 text-xs font-semibold text-white hover:bg-civic-600 dark:bg-blue-600"
                   >
                     <UploadCloud className="h-4 w-4" />
-                    Review &amp; Submit
+                    {m.resumeDraft}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDeleteDraft(d.id)}
-                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 px-3 text-xs text-red-700 hover:bg-red-50"
-                    aria-label="Delete offline draft"
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 px-3 text-xs text-red-700 hover:bg-red-50 dark:border-slate-700 dark:text-red-400"
+                    aria-label="Delete"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>

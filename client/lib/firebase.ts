@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -52,6 +54,10 @@ export function subscribeFirebaseToken(
     callback(null, null);
     return () => {};
   }
+
+  // Process any pending mobile Google redirect result
+  getRedirectResult(clientAuth).catch(() => {});
+
   return onIdTokenChanged(clientAuth, async (fbUser) => {
     if (!fbUser) {
       callback(null, null);
@@ -66,12 +72,35 @@ export function subscribeFirebaseToken(
   });
 }
 
-export async function firebaseGoogleSignIn(): Promise<string> {
+export async function firebaseGoogleSignIn(useRedirect = false): Promise<string | null> {
   const clientAuth = getClientAuth();
   if (!clientAuth) throw new Error('Firebase Auth is not configured.');
   const provider = new GoogleAuthProvider();
-  const cred = await signInWithPopup(clientAuth, provider);
-  return cred.user.getIdToken();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  if (useRedirect) {
+    await signInWithRedirect(clientAuth, provider);
+    return null;
+  }
+
+  try {
+    const cred = await signInWithPopup(clientAuth, provider);
+    return cred.user.getIdToken();
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code: unknown }).code)
+        : '';
+    // Fall back to full-page redirect when mobile browsers block popups
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(clientAuth, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function firebaseEmailSignIn(

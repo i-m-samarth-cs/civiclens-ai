@@ -1,7 +1,10 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import type { PriorityLevel, PublicCivicIssue } from '@shared/types';
-import { PUNE_DEFAULT_COORDS, PRIORITY_LABELS, STATUS_LABELS } from '@shared/constants';
+import { PUNE_DEFAULT_COORDS } from '@shared/constants';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { STRINGS } from '../lib/i18n';
 
 function priorityColor(level: PriorityLevel, status: string): string {
   if (status === 'resolved') return '#15803D';
@@ -13,7 +16,7 @@ function priorityColor(level: PriorityLevel, status: string): string {
     case 'moderate':
       return '#B45309';
     default:
-      return '#0F5C6E';
+      return '#0B4F6C';
   }
 }
 
@@ -46,8 +49,13 @@ export function LeafletMap({
   selectablePin = null,
   onPinChange,
 }: LeafletMapProps) {
+  const { language } = useAuth();
+  const { theme } = useTheme();
+  const s = STRINGS[language];
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const pinMarkerRef = useRef<L.CircleMarker | null>(null);
   const onSelectRef = useRef(onSelectIssue);
@@ -66,12 +74,6 @@ export function LeafletMap({
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
-      maxZoom: 19,
-    }).addTo(map);
-
     const layerGroup = L.layerGroup().addTo(map);
     mapRef.current = map;
     markersLayerRef.current = layerGroup;
@@ -88,20 +90,73 @@ export function LeafletMap({
     return () => {
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       markersLayerRef.current = null;
       pinMarkerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-center when explicit center updates
+  // Tile provider with automatic fallback if OSM blocks a strict-privacy referrer
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      tileLayerRef.current.remove();
+      tileLayerRef.current = null;
+    }
+
+    const customUrl = import.meta.env.VITE_MAP_TILE_URL;
+    const primaryUrl =
+      customUrl ||
+      (theme === 'dark'
+        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+
+    const fallbackUrl =
+      theme === 'dark'
+        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+
+    let switchedToFallback = primaryUrl === fallbackUrl;
+
+    const attachLayer = (url: string, attribution: string) => {
+      const layer = L.tileLayer(url, {
+        attribution,
+        maxZoom: 19,
+        crossOrigin: true,
+      });
+
+      layer.on('tileerror', () => {
+        if (!switchedToFallback) {
+          switchedToFallback = true;
+          layer.remove();
+          tileLayerRef.current = attachLayer(
+            fallbackUrl,
+            '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>'
+          );
+        }
+      });
+
+      layer.addTo(map);
+      return layer;
+    };
+
+    const primaryAttribution =
+      primaryUrl.includes('openstreetmap.org')
+        ? '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
+        : '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
+
+    tileLayerRef.current = attachLayer(primaryUrl, primaryAttribution);
+  }, [theme]);
+
   useEffect(() => {
     if (mapRef.current && center) {
       mapRef.current.setView([center.lat, center.lng], mapRef.current.getZoom());
     }
   }, [center]);
 
-  // Render issue markers and optional user location
   useEffect(() => {
     const layerGroup = markersLayerRef.current;
     const map = mapRef.current;
@@ -112,12 +167,12 @@ export function LeafletMap({
     if (userLocation) {
       L.circleMarker([userLocation.lat, userLocation.lng], {
         radius: 7,
-        fillColor: '#2563EB',
+        fillColor: '#0B4F6C',
         color: '#FFFFFF',
         weight: 2.5,
         fillOpacity: 1,
       })
-        .bindPopup('<strong>Your current location</strong>')
+        .bindPopup('<strong>GPS</strong>')
         .addTo(layerGroup);
     }
 
@@ -128,26 +183,28 @@ export function LeafletMap({
         fillColor: color,
         color: '#FFFFFF',
         weight: 2,
-        fillOpacity: 0.92,
+        fillOpacity: 0.94,
       });
 
       const popupEl = document.createElement('div');
       popupEl.className = 'min-w-[200px] max-w-[240px] space-y-1.5 text-slate-900';
       popupEl.innerHTML = `
         <div class="text-xs font-semibold text-slate-500">${escapeHtml(
-          PRIORITY_LABELS[iss.priority.level]
-        )} · ${escapeHtml(STATUS_LABELS[iss.status])}</div>
+          s.priorities[iss.priority.level]
+        )} · ${escapeHtml(s.statuses[iss.status])}</div>
         <div class="text-sm font-semibold leading-snug">${escapeHtml(iss.title)}</div>
         <div class="text-xs text-slate-600">${escapeHtml(iss.location.addressLabel)}</div>
-        <div class="text-xs text-slate-600">Supports: <strong>${iss.supportCount}</strong> · Priority: <strong>${iss.priority.score}/100</strong></div>
+        <div class="text-xs text-slate-600"><strong>${iss.supportCount}</strong> ${escapeHtml(
+          s.report.supportsSuffix
+        )} · <strong>${iss.priority.score}/100</strong></div>
       `;
 
       if (onSelectRef.current) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className =
-          'mt-1.5 w-full rounded bg-[#0F5C6E] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#093B47]';
-        btn.textContent = 'Open Details';
+          'mt-1.5 w-full rounded bg-[#0B4F6C] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#083D54]';
+        btn.textContent = s.card.details;
         btn.onclick = () => onSelectRef.current?.(iss.id);
         popupEl.appendChild(btn);
       }
@@ -155,9 +212,8 @@ export function LeafletMap({
       marker.bindPopup(popupEl);
       marker.addTo(layerGroup);
     }
-  }, [issues, userLocation]);
+  }, [issues, userLocation, s]);
 
-  // Render selectable manual pin
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -172,22 +228,20 @@ export function LeafletMap({
         [selectablePin.lat, selectablePin.lng],
         {
           radius: 10,
-          fillColor: '#0F5C6E',
+          fillColor: '#0B4F6C',
           color: '#FFFFFF',
           weight: 3,
           fillOpacity: 1,
         }
-      )
-        .bindPopup('Selected issue location')
-        .addTo(map);
+      ).addTo(map);
     }
   }, [selectablePin]);
 
   return (
     <div
       ref={containerRef}
-      className={`w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 ${heightClass}`}
-      aria-label="Interactive civic issues map"
+      className={`w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800 ${heightClass}`}
+      aria-label="Civic issues map"
     />
   );
 }

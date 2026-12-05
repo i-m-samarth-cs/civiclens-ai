@@ -2,16 +2,20 @@ import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { isClientFirebaseConfigured } from '../lib/firebase';
+import { STRINGS } from '../lib/i18n';
 
 export function AuthModal() {
   const {
     authModalOpen,
     closeAuthModal,
+    language,
     loginWithGoogle,
     loginWithEmail,
     registerWithEmail,
     resetPassword,
   } = useAuth();
+
+  const a = STRINGS[language].auth;
 
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [name, setName] = useState('');
@@ -41,14 +45,29 @@ export function AuthModal() {
     }
   };
 
-  const handleGoogle = async () => {
+  const handleGoogle = async (useRedirect = false) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await loginWithGoogle();
+      await loginWithGoogle(useRedirect);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (msg.includes('unauthorized-domain')) {
+        setError(
+          `Domain (${window.location.hostname}) must be added to Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (msg.includes('operation-not-allowed')) {
+        setError(
+          'Enable Google Sign-In in Firebase Console -> Authentication -> Sign-in method.'
+        );
+      } else if (msg.includes('popup-closed-by-user')) {
+        setError(
+          'Google Sign-In popup closed before completing. Tap "Sign in with Google via page redirect" below.'
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -56,7 +75,7 @@ export function AuthModal() {
 
   const handleReset = async () => {
     if (!email.trim()) {
-      setError('Enter your email address above to receive a password reset link.');
+      setError('Enter your email address above first.');
       return;
     }
     setBusy(true);
@@ -64,7 +83,7 @@ export function AuthModal() {
     setNotice(null);
     try {
       await resetPassword(email.trim());
-      setNotice('Password reset email sent. Please check your inbox.');
+      setNotice('Password reset email sent.');
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Could not send reset email.'
@@ -76,29 +95,29 @@ export function AuthModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div>
             <h2
               id="auth-modal-title"
-              className="text-base font-semibold text-slate-900"
+              className="text-base font-semibold text-slate-900 dark:text-slate-100"
             >
-              Sign in to CivicLens AI
+              {a.title}
             </h2>
-            <p className="text-xs text-slate-500">
-              Report issues, support nearby complaints, and verify repairs.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {a.subtitle}
             </p>
           </div>
           <button
             type="button"
             onClick={closeAuthModal}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-            aria-label="Close sign in dialog"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+            aria-label="Close"
           >
             <X className="h-5 w-5" />
           </button>
@@ -106,72 +125,81 @@ export function AuthModal() {
 
         <div className="space-y-4 p-5">
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200">
               {error}
             </div>
           )}
           {notice && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
               {notice}
             </div>
           )}
 
           {!isClientFirebaseConfigured ? (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              Firebase Authentication is not configured in the client build. Set{' '}
-              <code>VITE_FIREBASE_*</code> environment variables and rebuild.
+              Firebase Authentication is not configured in this build.
             </div>
           ) : (
             <div className="space-y-3">
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleGoogle}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                onClick={() => handleGoogle(false)}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
               >
-                Continue with Google
+                {a.googleBtn}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleGoogle(true)}
+                className="w-full text-center text-xs font-medium text-civic-500 hover:underline dark:text-blue-400"
+              >
+                {a.googleRedirectBtn}
               </button>
 
               <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="mx-3 shrink text-xs text-slate-400">or</span>
-                <div className="flex-grow border-t border-slate-200" />
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                <span className="mx-3 shrink text-xs text-slate-400">
+                  {a.orDivider}
+                </span>
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
               </div>
 
               <form onSubmit={handleFirebaseEmail} className="space-y-2.5">
                 {mode === 'signup' && (
                   <input
                     type="text"
-                    placeholder="Full name"
+                    placeholder={a.namePlaceholder}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
-                    className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
+                    className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 )}
                 <input
                   type="email"
-                  placeholder="Email address"
+                  placeholder={a.emailPlaceholder}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
                 <input
                   type="password"
-                  placeholder="Password"
+                  placeholder={a.passwordPlaceholder}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
                   minLength={6}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
                 <button
                   type="submit"
                   disabled={busy}
-                  className="min-h-[44px] w-full rounded-lg bg-civic-500 px-4 py-2 text-sm font-medium text-white hover:bg-civic-600 disabled:opacity-60"
+                  className="min-h-[44px] w-full rounded-lg bg-civic-500 px-4 py-2 text-sm font-medium text-white hover:bg-civic-600 disabled:opacity-60 dark:bg-civic-400 dark:text-slate-950"
                 >
-                  {mode === 'signin' ? 'Sign in with Email' : 'Create Account'}
+                  {mode === 'signin' ? a.signInEmail : a.createAccount}
                 </button>
               </form>
 
@@ -183,11 +211,9 @@ export function AuthModal() {
                     setError(null);
                     setNotice(null);
                   }}
-                  className="font-medium text-civic-600 hover:underline"
+                  className="font-medium text-civic-500 hover:underline dark:text-blue-400"
                 >
-                  {mode === 'signin'
-                    ? 'Need an account? Sign up'
-                    : 'Already have an account? Sign in'}
+                  {mode === 'signin' ? a.needAccount : a.haveAccount}
                 </button>
 
                 {mode === 'signin' && (
@@ -195,9 +221,9 @@ export function AuthModal() {
                     type="button"
                     disabled={busy}
                     onClick={handleReset}
-                    className="text-slate-500 hover:text-slate-700 hover:underline"
+                    className="text-slate-500 hover:text-slate-700 hover:underline dark:text-slate-400"
                   >
-                    Forgot password?
+                    {a.forgotPassword}
                   </button>
                 )}
               </div>

@@ -46,6 +46,7 @@ import {
   getRawIssueForServer,
   listIssues,
   listRepairQueue,
+  listUserNotifications,
   saveRepairVerification,
   toggleFollowIssue,
   toggleSupportVote,
@@ -102,6 +103,7 @@ export function createApp(): express.Express {
             'blob:',
             'https://*.tile.openstreetmap.org',
             'https://tile.openstreetmap.org',
+            'https://*.basemaps.cartocdn.com',
           ],
           connectSrc: [
             "'self'",
@@ -118,6 +120,8 @@ export function createApp(): express.Express {
         },
       },
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     })
   );
 
@@ -669,6 +673,10 @@ export function createApp(): express.Express {
             evidenceConfidenceScore,
             urgentHazard,
           },
+          clientSubmissionId:
+            typeof body.clientSubmissionId === 'string'
+              ? body.clientSubmissionId
+              : undefined,
         });
 
         res.status(201).json({ issue });
@@ -815,6 +823,15 @@ export function createApp(): express.Express {
       }
     }
   );
+
+  app.get('/api/me/notifications', requireAuth, async (req, res, next) => {
+    try {
+      const notifications = await listUserNotifications(req.user!.uid);
+      res.json({ notifications });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // ==========================================
   // Protected Municipal Officer Endpoints
@@ -1010,12 +1027,50 @@ export function createApp(): express.Express {
   // Serve built frontend in production (or whenever dist/ exists)
   const distDir = path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
-    app.use(express.static(distDir, { maxAge: '1d' }));
+    // Hashed Vite assets: immutable long cache
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+        fallthrough: false,
+      })
+    );
+
+    // Other static files (icons, manifest, sw.js): never cache sw.js or index.html aggressively
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader(
+              'Cache-Control',
+              'no-cache, no-store, must-revalidate'
+            );
+          }
+        },
+      })
+    );
+
+    // Handle missing static files as 404 (never return HTML for missing CSS/JS/images!)
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api')) {
         next();
         return;
       }
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(css|js|mjs|map|png|jpg|jpeg|webp|svg|ico|webmanifest)$/i.test(
+          req.path
+        )
+      ) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

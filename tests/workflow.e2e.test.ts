@@ -133,32 +133,43 @@ describe('CivicLens End-to-End Civic & Municipal Workflow', () => {
     expect(analyzeRes.status).toBe(200);
     expect(analyzeRes.body.imageUrl).toMatch(/^\/api\/uploads\/.+\.png$/);
 
+    const createPayload = {
+      clientSubmissionId: 'sub-idempotent-123',
+      title: 'Damaged footpath near Metro Gate',
+      description:
+        'Uneven broken concrete slabs creating a fall hazard for senior citizens and wheelchair users.',
+      category: 'footpaths_walkways',
+      lat: 18.523,
+      lng: 73.8415,
+      addressLabel: 'FC Road Gate 2, Pune',
+      imageUrl: analyzeRes.body.imageUrl,
+      affectedCommunities: ['senior_citizens', 'persons_with_disabilities'],
+      humanImpactSummary:
+        'Fall hazard for senior citizens and wheelchair barrier.',
+      severityScore: 84,
+      publicSafetyRiskScore: 88,
+      vulnerableImpactScore: 90,
+      urgentHazard: true,
+    };
+
     const createRes = await request(app)
       .post('/api/issues')
       .set('Authorization', `Bearer ${citizenAToken}`)
-      .send({
-        title: 'Damaged footpath near Metro Gate',
-        description:
-          'Uneven broken concrete slabs creating a fall hazard for senior citizens and wheelchair users.',
-        category: 'footpaths_walkways',
-        lat: 18.523,
-        lng: 73.8415,
-        addressLabel: 'FC Road Gate 2, Pune',
-        imageUrl: analyzeRes.body.imageUrl,
-        affectedCommunities: ['senior_citizens', 'persons_with_disabilities'],
-        humanImpactSummary:
-          'Fall hazard for senior citizens and wheelchair barrier.',
-        severityScore: 84,
-        publicSafetyRiskScore: 88,
-        vulnerableImpactScore: 90,
-        urgentHazard: true,
-      });
+      .send(createPayload);
 
     expect(createRes.status).toBe(201);
     createdIssueId = createRes.body.issue.id;
     expect(createRes.body.issue.supportCount).toBe(1);
     expect(createRes.body.issue.priority.level).toBe('critical');
     expect(createRes.body.issue.reporterUid).toBeUndefined();
+
+    // Idempotent duplicate submission with same clientSubmissionId returns the exact same issue
+    const doublePostRes = await request(app)
+      .post('/api/issues')
+      .set('Authorization', `Bearer ${citizenAToken}`)
+      .send(createPayload);
+    expect(doublePostRes.status).toBe(201);
+    expect(doublePostRes.body.issue.id).toBe(createdIssueId);
   });
 
   it('detects duplicate within 100m and allows Citizen B to support once & attach evidence', async () => {

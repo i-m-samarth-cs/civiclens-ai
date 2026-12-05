@@ -1,7 +1,5 @@
-const CACHE_NAME = 'civiclens-shell-v1';
+const CACHE_NAME = 'civiclens-shell-v3';
 const SHELL_ASSETS = [
-  '/',
-  '/index.html',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -35,37 +33,46 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for API requests and navigation
+  // Never cache API calls
   if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(request).catch(
-        () =>
-          new Response(
-            JSON.stringify({ error: 'Offline: network unavailable.' }),
-            {
-              status: 503,
-              headers: { 'Content-Type': 'application/json' },
-            }
-          )
-      )
-    );
     return;
   }
 
-  if (request.mode === 'navigate') {
+  // Always network-first for HTML navigations and sw.js so deploys apply immediately
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+          }
           return response;
         })
-        .catch(() => caches.match('/') || caches.match('/index.html'))
+        .catch(() => caches.match('/index.html'))
     );
     return;
   }
 
-  // Stale-while-revalidate for static assets
+  // Cache hashed /assets/* only when valid JS/CSS (never cache HTML fallback)
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((response) => {
+          const ct = response.headers.get('content-type') || '';
+          if (response.ok && !ct.includes('text/html')) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        });
+      })
+    );
+    return;
+  }
+
+  // Icons & manifest: stale-while-revalidate
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)

@@ -1,8 +1,7 @@
-import { PUNE_DEFAULT_COORDS, UI_TRANSLATIONS } from '@shared/constants';
+import { PUNE_DEFAULT_COORDS } from '@shared/constants';
 import { haversineDistanceMeters } from '@shared/geo';
 import type { DashboardStats, PublicCivicIssue } from '@shared/types';
 import {
-  Camera,
   CheckCircle2,
   MapPin,
   Navigation,
@@ -10,14 +9,19 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { STRINGS } from '../lib/i18n';
 import { IssueCard } from '../components/IssueCard';
+import { CivicHeroBanner } from '@/components/ui/civic-hero-banner';
 
 interface HomePageProps {
   issues: PublicCivicIssue[];
   stats: DashboardStats | null;
   userLocation: { lat: number; lng: number } | null;
   onRequestLocation: () => void;
-  onNavigateTab: (tab: 'home' | 'explore' | 'report' | 'my-issues') => void;
+  onNavigateTab: (
+    tab: 'home' | 'explore' | 'report' | 'my-issues' | 'profile'
+  ) => void;
+  onExploreWithFilter: (preset: 'safety' | 'accessibility') => void;
   onOpenIssue: (issueId: string) => void;
   onToggleSupport: (issueId: string) => void;
 }
@@ -28,14 +32,19 @@ export function HomePage({
   userLocation,
   onRequestLocation,
   onNavigateTab,
+  onExploreWithFilter,
   onOpenIssue,
   onToggleSupport,
 }: HomePageProps) {
   const { language } = useAuth();
-  const t = UI_TRANSLATIONS[language];
+  const h = STRINGS[language].home;
 
   const refCoords = userLocation || PUNE_DEFAULT_COORDS;
   const activeIssues = issues.filter((i) => i.status !== 'resolved');
+  const resolvedIssues = issues
+    .filter((i) => i.status === 'resolved')
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, 2);
 
   const priorityIssues = [...activeIssues]
     .sort((a, b) => b.priority.score - a.priority.score)
@@ -55,69 +64,73 @@ export function HomePage({
     .slice(0, 4);
 
   return (
-    <div className="space-y-6">
-      {/* Primary Citizen Utility Banner */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold text-slate-900 sm:text-2xl">
-              CivicLens AI
-            </h1>
-            <p className="text-sm text-slate-600">{t.tagline}</p>
-            <p className="text-xs text-slate-500">
-              Photograph civic hazards, support existing nearby reports instead of duplicating, and verify repairs together.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('report')}
-            className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-xl bg-civic-500 px-5 py-3 text-sm font-semibold text-white hover:bg-civic-600 focus:outline-none focus:ring-2 focus:ring-civic-500 focus:ring-offset-2"
-          >
-            <Camera className="h-5 w-5" />
-            <span>{t.reportIssue}</span>
-          </button>
-        </div>
-      </section>
+    <div className="space-y-5">
+      {/* Primary Citizen Hero */}
+      <CivicHeroBanner
+        onReportClick={() => onNavigateTab('report')}
+        onExploreClick={() => onNavigateTab('explore')}
+      />
+
+      {/* Quick CivicShield Inclusive Safety Shortcuts (Zero Dropdowns) */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() => onExploreWithFilter('safety')}
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:border-civic-500 dark:border-slate-800 dark:bg-[#161D26] dark:text-slate-100"
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0 text-civic-500 dark:text-civic-300" />
+          <span>{h.safetyShortcut}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onExploreWithFilter('accessibility')}
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:border-civic-500 dark:border-slate-800 dark:bg-[#161D26] dark:text-slate-100"
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0 text-tealaccent-600 dark:text-teal-400" />
+          <span>{h.accessShortcut}</span>
+        </button>
+      </div>
 
       {/* Real Database-Derived Community Stats */}
       <section aria-label="Community statistics">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Active Issues</span>
-              <MapPin className="h-4 w-4 text-civic-600" />
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161D26]">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>{h.activeIssues}</span>
+              <MapPin className="h-4 w-4 text-civic-500 dark:text-civic-300" />
             </div>
-            <div className="mt-1 text-2xl font-semibold text-slate-900">
+            <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100">
               {stats ? stats.activeIssues : activeIssues.length}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Duplicates Prevented</span>
-              <Users className="h-4 w-4 text-civic-600" />
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161D26]">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>{h.duplicatesPrevented}</span>
+              <Users className="h-4 w-4 text-tealaccent-600 dark:text-teal-400" />
             </div>
-            <div className="mt-1 text-2xl font-semibold text-slate-900">
+            <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100">
               {stats ? stats.duplicatesPrevented : 0}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Resolved</span>
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161D26]">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>{h.resolved}</span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <div className="mt-1 text-2xl font-semibold text-slate-900">
+            <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100">
               {stats ? stats.resolvedIssues : 0}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Safety &amp; Access</span>
-              <ShieldCheck className="h-4 w-4 text-civic-600" />
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161D26]">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>{h.safetyAccess}</span>
+              <ShieldCheck className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             </div>
-            <div className="mt-1 text-2xl font-semibold text-slate-900">
+            <div className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100">
               {stats ? stats.inclusiveSafetyIssues : 0}
             </div>
           </div>
@@ -125,12 +138,12 @@ export function HomePage({
       </section>
 
       {activeIssues.length === 0 ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-8 text-center">
-          <p className="text-sm font-medium text-slate-800">
-            No active civic complaints in the database yet.
+        <section className="rounded-xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+            {h.emptyTitle}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Use the Report tab to submit the first photograph-verified infrastructure issue.
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {h.emptySubtitle}
           </p>
         </section>
       ) : (
@@ -139,13 +152,11 @@ export function HomePage({
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  {t.nearbyIssues}
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {h.nearbyTitle}
                 </h2>
-                <p className="text-xs text-slate-500">
-                  {userLocation
-                    ? 'Sorted by distance from your GPS location.'
-                    : 'Enable GPS to sort by distance from your current location.'}
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {userLocation ? h.nearbyGpsSub : h.nearbyNoGpsSub}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -153,18 +164,18 @@ export function HomePage({
                   <button
                     type="button"
                     onClick={onRequestLocation}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
-                    <Navigation className="h-3.5 w-3.5 text-civic-600" />
-                    Use My GPS
+                    <Navigation className="h-3.5 w-3.5 text-civic-500 dark:text-blue-400" />
+                    {h.useGps}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onNavigateTab('explore')}
-                  className="text-xs font-semibold text-civic-600 hover:underline"
+                  className="text-xs font-semibold text-civic-500 hover:underline dark:text-civic-300"
                 >
-                  Open Map
+                  {h.openMap}
                 </button>
               </div>
             </div>
@@ -185,19 +196,19 @@ export function HomePage({
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  {t.priorityIssues}
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {h.priorityTitle}
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Ranked by CivicPulse using severity, public safety risk, vulnerable impact, and community support.
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {h.prioritySub}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigateTab('explore')}
-                className="text-xs font-semibold text-civic-600 hover:underline"
+                className="text-xs font-semibold text-civic-500 hover:underline dark:text-civic-300"
               >
-                View All
+                {h.viewAll}
               </button>
             </div>
 
@@ -213,6 +224,24 @@ export function HomePage({
             </div>
           </section>
         </>
+      )}
+
+      {resolvedIssues.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {h.recentlyResolved}
+          </h2>
+          <div className="grid gap-3 md:grid-cols-2">
+            {resolvedIssues.map((iss) => (
+              <IssueCard
+                key={iss.id}
+                issue={iss}
+                onOpen={onOpenIssue}
+                onToggleSupport={onToggleSupport}
+              />
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

@@ -306,7 +306,7 @@ export function MunicipalDashboard({
   return (
     <div className="space-y-4">
       {/* Advisory Notice Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
         <div>
           <strong>Municipal Operations Dashboard:</strong> CivicPulse priority
           scores and CivicVerify visual checks are advisory tools and do not
@@ -315,7 +315,7 @@ export function MunicipalDashboard({
         <button
           type="button"
           onClick={onExitMunicipal}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-50"
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           Citizen View
@@ -338,7 +338,7 @@ export function MunicipalDashboard({
         <aside className="shrink-0 lg:w-56">
           <nav
             aria-label="Municipal dashboard navigation"
-            className="grid grid-cols-4 gap-1.5 rounded-xl border border-slate-200 bg-white p-2 lg:grid-cols-1"
+            className="grid grid-cols-4 gap-1.5 rounded-xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 lg:grid-cols-1"
           >
             {navItems.map((item) => (
               <button
@@ -347,8 +347,8 @@ export function MunicipalDashboard({
                 onClick={() => setSection(item.id)}
                 className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium lg:justify-start lg:text-sm ${
                   section === item.id
-                    ? 'bg-civic-500 text-white'
-                    : 'text-slate-700 hover:bg-slate-100'
+                    ? 'bg-civic-500 text-white dark:bg-blue-600'
+                    : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
                 }`}
               >
                 {item.icon}

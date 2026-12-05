@@ -72,6 +72,69 @@ function getGeminiClient(): GoogleGenAI | null {
   return new GoogleGenAI({ apiKey: config.geminiApiKey });
 }
 
+function getFlashModelChain(): string[] {
+  const candidates = [
+    config.geminiModel,
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-3-flash-preview',
+  ].filter(Boolean);
+  return Array.from(new Set(candidates));
+}
+
+function isTransientOrModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('404') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('timeout')
+  );
+}
+
+async function generateContentWithFallback(
+  client: GoogleGenAI,
+  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
+): Promise<{ text: string; modelUsed: string }> {
+  const models = getFlashModelChain();
+  let lastError: unknown;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    try {
+      const response = await client.models.generateContent({
+        model,
+        ...params,
+      });
+      const text = response.text?.trim();
+      if (!text) {
+        throw new Error(`Empty response from ${model}`);
+      }
+      return { text, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+      const shouldRetryNext = i < models.length - 1 && isTransientOrModelError(err);
+      console.warn(
+        `[Gemini ${model} attempt failed]:`,
+        err instanceof Error ? err.message : err
+      );
+      if (!shouldRetryNext) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350 * (i + 1)));
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Gemini request failed across available Flash models.');
+}
+
 function getLanguageName(lang: SupportedLanguage): string {
   if (lang === 'hi') return 'Hindi (Devanagari script)';
   if (lang === 'mr') return 'Marathi (Devanagari script)';
@@ -116,82 +179,79 @@ Optional citizen note (untrusted user input):
 Return a structured JSON assessment matching the schema.`;
 
   try {
-    const response = await client.models.generateContent({
-      model: config.geminiModel,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: imageBuffer.toString('base64'),
+    const { text: rawText, modelUsed } = await generateContentWithFallback(
+      client,
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: imageBuffer.toString('base64'),
+                },
               },
-            },
-            { text: prompt },
-          ],
-        },
-      ],
-      config: {
-        systemInstruction,
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            description: { type: Type.STRING },
-            category: {
-              type: Type.STRING,
-              enum: CATEGORY_VALUES,
-            },
-            recommendedDepartment: { type: Type.STRING },
-            severityScore: { type: Type.NUMBER },
-            publicSafetyRiskScore: { type: Type.NUMBER },
-            vulnerableImpactScore: { type: Type.NUMBER },
-            affectedCommunities: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.STRING,
-                enum: [...AFFECTED_VALUES],
-              },
-            },
-            humanImpactSummary: { type: Type.STRING },
-            suggestedAction: { type: Type.STRING },
-            explanation: { type: Type.STRING },
-            evidenceQuality: {
-              type: Type.STRING,
-              enum: ['high', 'medium', 'low'],
-            },
-            uncertaintyNote: { type: Type.STRING },
-            urgentHazard: { type: Type.BOOLEAN },
-            isValidCivicIssue: { type: Type.BOOLEAN },
+              { text: prompt },
+            ],
           },
-          required: [
-            'title',
-            'description',
-            'category',
-            'recommendedDepartment',
-            'severityScore',
-            'publicSafetyRiskScore',
-            'vulnerableImpactScore',
-            'affectedCommunities',
-            'humanImpactSummary',
-            'suggestedAction',
-            'explanation',
-            'evidenceQuality',
-            'uncertaintyNote',
-            'urgentHazard',
-            'isValidCivicIssue',
-          ],
+        ],
+        config: {
+          systemInstruction,
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              category: {
+                type: Type.STRING,
+                enum: CATEGORY_VALUES,
+              },
+              recommendedDepartment: { type: Type.STRING },
+              severityScore: { type: Type.NUMBER },
+              publicSafetyRiskScore: { type: Type.NUMBER },
+              vulnerableImpactScore: { type: Type.NUMBER },
+              affectedCommunities: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.STRING,
+                  enum: [...AFFECTED_VALUES],
+                },
+              },
+              humanImpactSummary: { type: Type.STRING },
+              suggestedAction: { type: Type.STRING },
+              explanation: { type: Type.STRING },
+              evidenceQuality: {
+                type: Type.STRING,
+                enum: ['high', 'medium', 'low'],
+              },
+              uncertaintyNote: { type: Type.STRING },
+              urgentHazard: { type: Type.BOOLEAN },
+              isValidCivicIssue: { type: Type.BOOLEAN },
+            },
+            required: [
+              'title',
+              'description',
+              'category',
+              'recommendedDepartment',
+              'severityScore',
+              'publicSafetyRiskScore',
+              'vulnerableImpactScore',
+              'affectedCommunities',
+              'humanImpactSummary',
+              'suggestedAction',
+              'explanation',
+              'evidenceQuality',
+              'uncertaintyNote',
+              'urgentHazard',
+              'isValidCivicIssue',
+            ],
+          },
         },
-      },
-    });
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      throw new Error('Empty response from Gemini.');
-    }
+      }
+    );
 
     const parsedJson = JSON.parse(rawText);
     const validated = AnalysisSchema.parse(parsedJson);
@@ -221,7 +281,7 @@ Return a structured JSON assessment matching the schema.`;
         urgentHazard: validated.urgentHazard,
         isValidCivicIssue: validated.isValidCivicIssue,
         source: 'gemini',
-        model: config.geminiModel,
+        model: modelUsed,
         language,
       },
     };
@@ -232,7 +292,7 @@ Return a structured JSON assessment matching the schema.`;
     return {
       analysis: null,
       aiError:
-        'Gemini visual analysis could not be completed. Please review and enter the complaint details manually.',
+        'Gemini visual analysis could not be completed due to temporary API demand. You can retry AI analysis or fill in the complaint details manually.',
     };
   }
 }
@@ -288,8 +348,7 @@ export async function compareDuplicateImages(
   });
 
   try {
-    const response = await client.models.generateContent({
-      model: config.geminiModel,
+    const { text: rawText } = await generateContentWithFallback(client, {
       contents: [{ role: 'user', parts }],
       config: {
         systemInstruction:
@@ -321,8 +380,6 @@ export async function compareDuplicateImages(
       },
     });
 
-    const rawText = response.text?.trim();
-    if (!rawText) return results;
     const parsed = DuplicateComparisonSchema.parse(JSON.parse(rawText));
     for (const m of parsed.matches) {
       if (loadedIds.includes(m.issueId)) {
@@ -377,8 +434,7 @@ RULES:
 - Always state clear, observable reasons and honest uncertainty.`;
 
   try {
-    const response = await client.models.generateContent({
-      model: config.geminiModel,
+    const { text: rawText } = await generateContentWithFallback(client, {
       contents: [
         {
           role: 'user',
@@ -428,8 +484,6 @@ RULES:
       },
     });
 
-    const rawText = response.text?.trim();
-    if (!rawText) throw new Error('Empty verification response');
     const validated = RepairVerificationSchema.parse(JSON.parse(rawText));
 
     return {
@@ -492,8 +546,7 @@ export async function generateHighPrioritySummary(
     .join('\n');
 
   try {
-    const response = await client.models.generateContent({
-      model: config.geminiModel,
+    const { text: rawText } = await generateContentWithFallback(client, {
       contents: [
         {
           role: 'user',
@@ -508,7 +561,7 @@ export async function generateHighPrioritySummary(
         temperature: 0.2,
       },
     });
-    const text = sanitizeText(response.text || '', 600);
+    const text = sanitizeText(rawText, 600);
     if (!text) return { summary: deterministicFallback, source: 'deterministic' };
     return { summary: text, source: 'gemini' };
   } catch {

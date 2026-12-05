@@ -26,7 +26,7 @@ interface AuthContextValue {
   openAuthModal: () => void;
   closeAuthModal: () => void;
   setLanguage: (lang: SupportedLanguage) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: (useRedirect?: boolean) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
@@ -116,14 +116,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const loginWithGoogle = useCallback(async () => {
+  const loginWithGoogle = useCallback(async (useRedirect = false) => {
     if (!isClientFirebaseConfigured) {
       throw new Error('Firebase Web Auth is not configured.');
     }
-    const idToken = await firebaseGoogleSignIn();
-    setStoredToken(idToken);
-    await refreshMe();
-    setAuthModalOpen(false);
+    const idToken = await firebaseGoogleSignIn(useRedirect);
+    if (idToken) {
+      setStoredToken(idToken);
+      await refreshMe();
+      setAuthModalOpen(false);
+    }
   }, [refreshMe]);
 
   const loginWithEmail = useCallback(

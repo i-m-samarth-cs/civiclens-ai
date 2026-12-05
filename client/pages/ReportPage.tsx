@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  AFFECTED_COMMUNITY_LABELS,
   CATEGORY_OPTIONS,
   LANGUAGE_LABELS,
   PUNE_DEFAULT_COORDS,
@@ -22,6 +21,8 @@ import {
   Image as ImageIcon,
   Loader2,
   MapPin,
+  Mic,
+  MicOff,
   Navigation,
   Save,
   ThumbsUp,
@@ -30,6 +31,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 import { compressAndStripImage } from '../lib/imageUtils';
+import { STRINGS } from '../lib/i18n';
 import {
   deleteOfflineDraft,
   saveOfflineDraft,
@@ -55,6 +57,13 @@ const COMMUNITY_OPTIONS: AffectedCommunity[] = [
   'general_public',
 ];
 
+function createUuid(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function ReportPage({
   initialLocation,
   pendingDraft = null,
@@ -63,6 +72,12 @@ export function ReportPage({
   onOpenIssue,
 }: ReportPageProps) {
   const { user, language, setLanguage, openAuthModal } = useAuth();
+  const s = STRINGS[language];
+  const r = s.report;
+
+  // Synchronous mutex & idempotency ID so double taps can never submit twice
+  const submitLockRef = useRef(false);
+  const submissionIdRef = useRef(createUuid());
 
   const [step, setStep] = useState<'capture' | 'review' | 'duplicates'>('capture');
   const [reportLang, setReportLang] = useState<SupportedLanguage>(language);
@@ -70,18 +85,18 @@ export function ReportPage({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  const [listening, setListening] = useState(false);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>(
     initialLocation || PUNE_DEFAULT_COORDS
   );
   const [gpsStatus, setGpsStatus] = useState<string>(
     initialLocation
-      ? 'GPS location detected.'
-      : 'Tap "Use My GPS" or tap the map to pin the exact spot.'
+      ? `${initialLocation.lat.toFixed(5)}, ${initialLocation.lng.toFixed(5)}`
+      : `${PUNE_DEFAULT_COORDS.lat.toFixed(4)}, ${PUNE_DEFAULT_COORDS.lng.toFixed(4)}`
   );
   const [addressLabel, setAddressLabel] = useState('');
 
-  // Editable AI-assisted fields
   const [analysis, setAnalysis] = useState<AIAnalysisResult | null>(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -93,7 +108,6 @@ export function ReportPage({
   const [humanImpactSummary, setHumanImpactSummary] = useState('');
   const [urgentHazard, setUrgentHazard] = useState(false);
 
-  // CivicMerge results
   const [duplicates, setDuplicates] = useState<DuplicateMatchCandidate[]>([]);
   const [recurringMatches, setRecurringMatches] = useState<
     Array<{ issue: PublicCivicIssue; distanceMeters: number }>
@@ -107,6 +121,10 @@ export function ReportPage({
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -123,12 +141,12 @@ export function ReportPage({
     setReportLang(language);
   }, [language]);
 
-  // Restore offline draft if navigated from My Issues -> Offline Drafts
   useEffect(() => {
     if (!pendingDraft) return;
     const file = new File([pendingDraft.imageBlob], pendingDraft.imageName, {
       type: pendingDraft.imageBlob.type || 'image/jpeg',
     });
+    submissionIdRef.current = createUuid();
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
     setUploadedImageUrl(null);
@@ -141,7 +159,6 @@ export function ReportPage({
     setAddressLabel(pendingDraft.addressLabel);
     setActiveDraftId(pendingDraft.id);
     setStep('capture');
-    setNotice('Loaded offline draft. Analyze or submit now that you are ready.');
     onDraftConsumed?.();
   }, [pendingDraft, onDraftConsumed]);
 
@@ -160,6 +177,7 @@ export function ReportPage({
     try {
       const compressed = await compressAndStripImage(raw);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      submissionIdRef.current = createUuid();
       setSelectedFile(compressed);
       setPreviewUrl(URL.createObjectURL(compressed));
       setUploadedImageUrl(null);
@@ -168,37 +186,69 @@ export function ReportPage({
     }
   };
 
+  const handleVoiceNote = () => {
+    if (!speechSupported || listening) return;
+    type SpeechRecCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecCtor;
+      webkitSpeechRecognition?: SpeechRecCtor;
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) return;
+
+    const rec = new Ctor();
+    rec.lang =
+      reportLang === 'hi' ? 'hi-IN' : reportLang === 'mr' ? 'mr-IN' : 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    setListening(true);
+
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript) {
+        setNote((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    rec.start();
+  };
+
   const requestGps = () => {
     if (!navigator.geolocation) {
-      setGpsStatus('GPS is not supported on this device. Please tap the map.');
+      setGpsStatus('GPS unavailable — tap map.');
       return;
     }
-    setGpsStatus('Detecting GPS coordinates...');
+    setGpsStatus('...');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         setCoords({ lat, lng });
         setGpsStatus(
-          `GPS locked (${lat.toFixed(5)}, ${lng.toFixed(5)}, ±${Math.round(
+          `${lat.toFixed(5)}, ${lng.toFixed(5)} (±${Math.round(
             pos.coords.accuracy
-          )}m).`
+          )}m)`
         );
       },
       () => {
-        setGpsStatus(
-          'Location permission unavailable. Tap anywhere on the map below to set the location.'
-        );
+        setGpsStatus('Tap map to place pin.');
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
   };
 
   const handleSaveOfflineDraft = async () => {
-    if (!selectedFile) {
-      setError('Please capture or upload a photo before saving a draft.');
-      return;
-    }
+    if (!selectedFile || submitLockRef.current) return;
+    submitLockRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -206,8 +256,8 @@ export function ReportPage({
         imageBlob: selectedFile,
         imageName: selectedFile.name,
         note,
-        title: title || note.slice(0, 70) || 'Offline Civic Draft',
-        description: description || note || 'Pending internet connection for AI analysis.',
+        title: title || note.slice(0, 70) || 'Offline Draft',
+        description: description || note || 'Saved offline.',
         category,
         language: reportLang,
         lat: coords.lat,
@@ -216,28 +266,26 @@ export function ReportPage({
           addressLabel.trim() ||
           `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`,
       });
-      setNotice(
-        'Saved as an Offline Draft on this device. Open "My Issues → Offline Drafts" when online to submit.'
-      );
+      setNotice(s.myReports.draftBadge);
       setSelectedFile(null);
       setPreviewUrl(null);
       setNote('');
     } catch {
-      setError('Could not save offline draft in browser storage.');
+      setError('Could not save offline draft.');
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
   const handleAnalyzeWithGemini = async () => {
+    if (submitLockRef.current) return;
     if (!selectedFile) {
       setError('Please capture or choose a photograph first.');
       return;
     }
     if (!isOnline) {
-      setError(
-        'You appear to be offline. Gemini analysis requires internet connectivity — use "Save Offline Draft" below.'
-      );
+      setError(r.offlineBadge);
       return;
     }
     if (!user) {
@@ -245,6 +293,7 @@ export function ReportPage({
       return;
     }
 
+    submitLockRef.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -281,20 +330,16 @@ export function ReportPage({
         setHumanImpactSummary(
           'Pedestrians or commuters in this location may be affected.'
         );
-        setNotice(
-          res.aiError ||
-            'Gemini analysis was unavailable. Your photo is uploaded — please enter the complaint details manually.'
-        );
+        if (res.aiError) setNotice(res.aiError);
       }
       setStep('review');
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not analyze image. You can save an offline draft or try again.'
+        err instanceof Error ? err.message : 'Could not analyze image.'
       );
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
@@ -316,66 +361,20 @@ export function ReportPage({
     setStep('review');
   };
 
-  const handleCheckDuplicates = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (title.trim().length < 4 || description.trim().length < 8) {
-      setError('Please enter a clear title and description.');
-      return;
-    }
-
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await apiFetch<{
-        radiusMeters: number;
-        candidates: DuplicateMatchCandidate[];
-        recurringHistorical: Array<{
-          issue: PublicCivicIssue;
-          distanceMeters: number;
-        }>;
-      }>('/api/issues/check-duplicates', {
-        method: 'POST',
-        body: JSON.stringify({
-          lat: coords.lat,
-          lng: coords.lng,
-          category,
-          title,
-          imageUrl: uploadedImageUrl || undefined,
-        }),
-      });
-
-      setRadiusMeters(res.radiusMeters);
-      setDuplicates(res.candidates);
-      setRecurringMatches(res.recurringHistorical || []);
-
-      if (
-        res.candidates.length > 0 ||
-        (res.recurringHistorical && res.recurringHistorical.length > 0)
-      ) {
-        setStep('duplicates');
-      } else {
-        await submitNewComplaint();
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Duplicate check failed.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const submitNewComplaint = async () => {
+  const submitNewComplaint = async (alreadyLocked = false) => {
+    if (!alreadyLocked && submitLockRef.current) return;
     if (!user) {
       openAuthModal();
       return;
     }
+    submitLockRef.current = true;
     setBusy(true);
     setError(null);
 
     try {
       let createdRes: { issue: PublicCivicIssue };
       const payloadCommon = {
+        clientSubmissionId: submissionIdRef.current,
         title: title.trim(),
         description: description.trim(),
         language: reportLang,
@@ -437,7 +436,7 @@ export function ReportPage({
         setActiveDraftId(null);
       }
 
-      // Reset form & notify parent
+      submissionIdRef.current = createUuid();
       setStep('capture');
       setSelectedFile(null);
       setPreviewUrl(null);
@@ -454,14 +453,70 @@ export function ReportPage({
       );
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
+    }
+  };
+
+  const handleCheckDuplicates = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitLockRef.current) return;
+    if (title.trim().length < 4 || description.trim().length < 8) {
+      setError('Please enter a clear title and description.');
+      return;
+    }
+
+    submitLockRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{
+        radiusMeters: number;
+        candidates: DuplicateMatchCandidate[];
+        recurringHistorical: Array<{
+          issue: PublicCivicIssue;
+          distanceMeters: number;
+        }>;
+      }>('/api/issues/check-duplicates', {
+        method: 'POST',
+        body: JSON.stringify({
+          lat: coords.lat,
+          lng: coords.lng,
+          category,
+          title,
+          imageUrl: uploadedImageUrl || undefined,
+        }),
+      });
+
+      setRadiusMeters(res.radiusMeters);
+      setDuplicates(res.candidates);
+      setRecurringMatches(res.recurringHistorical || []);
+
+      if (
+        res.candidates.length > 0 ||
+        (res.recurringHistorical && res.recurringHistorical.length > 0)
+      ) {
+        setStep('duplicates');
+        setBusy(false);
+        submitLockRef.current = false;
+      } else {
+        await submitNewComplaint(true);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Duplicate check failed.'
+      );
+      setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
   const handleSupportExisting = async (candidate: DuplicateMatchCandidate) => {
+    if (submitLockRef.current) return;
     if (!user) {
       openAuthModal();
       return;
     }
+    submitLockRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -477,8 +532,6 @@ export function ReportPage({
       );
 
       let latestIssue = supportRes.issue;
-
-      // Also attach citizen's photo as additional angle evidence if available
       if (uploadedImageUrl) {
         const evRes = await apiFetch<{ issue: PublicCivicIssue }>(
           `/api/issues/${candidate.issue.id}/evidence`,
@@ -488,7 +541,7 @@ export function ReportPage({
               imageUrl: uploadedImageUrl,
               caption:
                 note.trim() ||
-                'Additional angle contributed via CivicMerge duplicate check',
+                'Additional angle contributed via CivicMerge',
             }),
           }
         );
@@ -500,6 +553,7 @@ export function ReportPage({
         setActiveDraftId(null);
       }
 
+      submissionIdRef.current = createUuid();
       setStep('capture');
       setSelectedFile(null);
       setPreviewUrl(null);
@@ -515,6 +569,7 @@ export function ReportPage({
       );
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
@@ -529,55 +584,51 @@ export function ReportPage({
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
-      <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#161D26] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">
-              Report a Civic Issue
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {r.title}
             </h1>
-            <p className="text-xs text-slate-500">
-              {step === 'capture' &&
-                'Step 1 of 3: Capture photo and set exact location'}
-              {step === 'review' &&
-                'Step 2 of 3: Review and edit structured report details'}
-              {step === 'duplicates' &&
-                'Step 3 of 3: CivicMerge — check nearby complaints before creating a new one'}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {step === 'capture' && r.step1}
+              {step === 'review' && r.step2}
+              {step === 'duplicates' && r.step3}
             </p>
           </div>
 
           {!isOnline && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
               <WifiOff className="h-3.5 w-3.5" />
-              Offline Mode
+              {r.offlineBadge}
             </span>
           )}
         </div>
 
         {error && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
+          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200">
             {error}
           </div>
         )}
 
         {notice && (
-          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800">
+          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
             {notice}
           </div>
         )}
 
-        {/* STEP 1: CAPTURE & LOCATION */}
+        {/* STEP 1 */}
         {step === 'capture' && (
           <div className="mt-4 space-y-5">
-            {/* Photo Capture / Upload */}
             <div className="space-y-2.5">
-              <label className="block text-sm font-medium text-slate-800">
-                1. Infrastructure Photograph
+              <label className="block text-sm font-medium text-slate-800 dark:text-slate-200">
+                {r.photoLabel}
               </label>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <label className="flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-civic-500 bg-civic-50 px-4 py-3 text-sm font-medium text-civic-800 hover:bg-civic-100">
-                  <Camera className="h-5 w-5 text-civic-600" />
-                  <span>Take Photo (Camera)</span>
+                <label className="flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-civic-500 bg-civic-50 px-4 py-3 text-sm font-medium text-civic-700 hover:bg-civic-100 dark:border-civic-400 dark:bg-civic-800/40 dark:text-civic-200">
+                  <Camera className="h-5 w-5 text-civic-500 dark:text-civic-300" />
+                  <span>{r.takePhoto}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -587,9 +638,9 @@ export function ReportPage({
                   />
                 </label>
 
-                <label className="flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
-                  <ImageIcon className="h-5 w-5 text-slate-600" />
-                  <span>Choose from Gallery</span>
+                <label className="flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                  <ImageIcon className="h-5 w-5 text-slate-600 dark:text-slate-300" />
+                  <span>{r.chooseGallery}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -600,87 +651,109 @@ export function ReportPage({
               </div>
 
               {previewUrl && (
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
                   <img
                     src={previewUrl}
-                    alt="Selected issue preview"
+                    alt="Preview"
                     className="max-h-64 w-full object-contain"
                   />
                 </div>
               )}
             </div>
 
-            {/* Language & Optional Note */}
-            <div className="grid gap-3 sm:grid-cols-3">
+            {/* Language & Optional Note + Voice */}
+            <div className="space-y-3">
               <div>
-                <label
-                  htmlFor="report-language"
-                  className="mb-1 block text-xs font-medium text-slate-700"
-                >
-                  Report Language
-                </label>
-                <select
-                  id="report-language"
-                  value={reportLang}
-                  onChange={(e) => {
-                    const l = e.target.value as SupportedLanguage;
-                    setReportLang(l);
-                    setLanguage(l);
-                  }}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
-                >
+                <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {r.languageLabel}
+                </span>
+                <div className="grid grid-cols-3 gap-2">
                   {(['en', 'hi', 'mr'] as SupportedLanguage[]).map((l) => (
-                    <option key={l} value={l}>
+                    <button
+                      key={l}
+                      type="button"
+                      onClick={() => {
+                        setReportLang(l);
+                        setLanguage(l);
+                      }}
+                      className={`min-h-[40px] rounded-lg border px-2 text-xs font-medium ${
+                        reportLang === l
+                          ? 'border-civic-500 bg-civic-500 text-white dark:border-civic-400 dark:bg-civic-400 dark:text-slate-950'
+                          : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
                       {LANGUAGE_LABELS[l]}
-                    </option>
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
                 <label
                   htmlFor="report-note"
-                  className="mb-1 block text-xs font-medium text-slate-700"
+                  className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
                 >
-                  Short Note (Optional)
+                  {r.noteLabel}
                 </label>
-                <input
-                  id="report-note"
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="e.g., Broken slab outside metro lift gate 2"
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
-                />
+                <div className="flex gap-2">
+                  <input
+                    id="report-note"
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={r.notePlaceholder}
+                    className="min-h-[44px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                  {speechSupported && (
+                    <button
+                      type="button"
+                      onClick={handleVoiceNote}
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                        listening
+                          ? 'border-red-500 bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-200'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {listening ? (
+                        <MicOff className="h-4 w-4" />
+                      ) : (
+                        <Mic className="h-4 w-4 text-civic-500 dark:text-blue-400" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {listening ? r.voiceListening : r.voiceStart}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* GPS + Map Pin Selection */}
+            {/* GPS + Map Pin */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-sm font-medium text-slate-800">
-                  2. Exact Location (GPS or Map Pin)
+                <label className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  {r.locationLabel}
                 </label>
                 <button
                   type="button"
                   onClick={requestGps}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
-                  <Navigation className="h-3.5 w-3.5 text-civic-600" />
-                  Use My GPS
+                  <Navigation className="h-3.5 w-3.5 text-civic-500 dark:text-blue-400" />
+                  {r.useGps}
                 </button>
               </div>
 
-              <p className="text-xs text-slate-600">{gpsStatus}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {gpsStatus}
+              </p>
 
               <LeafletMap
                 center={coords}
                 selectablePin={coords}
                 onPinChange={(lat, lng) => {
                   setCoords({ lat, lng });
-                  setGpsStatus(
-                    `Pin placed at ${lat.toFixed(5)}, ${lng.toFixed(5)}.`
-                  );
+                  setGpsStatus(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
                 }}
                 zoom={15}
                 heightClass="h-52"
@@ -690,26 +763,25 @@ export function ReportPage({
                 type="text"
                 value={addressLabel}
                 onChange={(e) => setAddressLabel(e.target.value)}
-                placeholder="Street name / Landmark / Metro station nearby (e.g., FC Road near Gate 2)"
-                className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
+                placeholder={r.addressPlaceholder}
+                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 
-            {/* Action Buttons */}
             <div className="flex flex-col gap-2.5 pt-2 sm:flex-row">
               <button
                 type="button"
                 disabled={busy || !selectedFile}
                 onClick={handleAnalyzeWithGemini}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-civic-500 px-5 py-3 text-sm font-semibold text-white hover:bg-civic-600 disabled:opacity-50"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-civic-500 px-5 py-3 text-sm font-semibold text-white hover:bg-civic-600 disabled:opacity-50 dark:bg-civic-400 dark:text-slate-950 dark:hover:bg-civic-300"
               >
                 {busy ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Analyzing photograph...</span>
+                    <span>{r.analyzingBtn}</span>
                   </>
                 ) : (
-                  <span>Analyze &amp; Draft Report</span>
+                  <span>{r.analyzeBtn}</span>
                 )}
               </button>
 
@@ -717,61 +789,65 @@ export function ReportPage({
                 type="button"
                 disabled={busy || !selectedFile}
                 onClick={handleContinueToManual}
-                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
-                Enter Manually
+                {r.manualBtn}
               </button>
 
               <button
                 type="button"
                 disabled={busy || !selectedFile}
                 onClick={handleSaveOfflineDraft}
-                className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 <Save className="h-4 w-4" />
-                <span>Save Offline</span>
+                <span>{r.saveOfflineBtn}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* STEP 2: REVIEW & EDIT */}
+        {/* STEP 2 */}
         {step === 'review' && (
           <form onSubmit={handleCheckDuplicates} className="mt-4 space-y-4">
             <button
               type="button"
               onClick={() => setStep('capture')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-civic-600 hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-civic-500 hover:underline dark:text-blue-400"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Back to photo &amp; location
+              {r.backToCapture}
             </button>
 
+            {!analysis && selectedFile && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                <span>{r.manualBtn}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleAnalyzeWithGemini}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-civic-500 px-3 py-1 font-semibold text-white hover:bg-civic-600 disabled:opacity-50 dark:bg-blue-600"
+                >
+                  {busy ? r.analyzingBtn : r.retryAiBtn}
+                </button>
+              </div>
+            )}
+
             {analysis && (
-              <div
-                className={`rounded-lg border p-3 text-xs ${
-                  analysis.source === 'gemini'
-                    ? 'border-civic-200 bg-civic-50 text-civic-900'
-                    : 'border-amber-200 bg-amber-50 text-amber-900'
-                }`}
-              >
+              <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-100">
                 <div className="font-semibold">
-                  {analysis.source === 'gemini'
-                    ? `Structured assessment prepared (${analysis.evidenceQuality} evidence quality)`
-                    : 'Manual Review Required'}
+                  Gemini ({analysis.model || 'Flash'}) · {analysis.evidenceQuality}
                 </div>
                 <p className="mt-0.5">{analysis.explanation}</p>
                 {analysis.uncertaintyNote && (
-                  <p className="mt-1 opacity-85">
-                    <strong>Note:</strong> {analysis.uncertaintyNote}
-                  </p>
+                  <p className="mt-1 opacity-85">{analysis.uncertaintyNote}</p>
                 )}
               </div>
             )}
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Complaint Title
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {r.fieldTitle}
               </label>
               <input
                 type="text"
@@ -780,14 +856,14 @@ export function ReportPage({
                 maxLength={140}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-civic-500 focus:outline-none"
+                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Category
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {r.fieldCategory}
                 </label>
                 <select
                   value={category}
@@ -797,32 +873,32 @@ export function ReportPage({
                     const found = CATEGORY_OPTIONS.find((c) => c.value === val);
                     if (found) setDepartment(found.department);
                   }}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
                   {CATEGORY_OPTIONS.map((c) => (
                     <option key={c.value} value={c.value}>
-                      {c.label}
+                      {s.categories[c.value]}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Recommended Department
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {r.fieldDepartment}
                 </label>
                 <input
                   type="text"
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm"
+                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Description
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {r.fieldDescription}
               </label>
               <textarea
                 required
@@ -830,48 +906,47 @@ export function ReportPage({
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 p-3 text-sm focus:border-civic-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white p-3 text-sm focus:border-civic-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 
-            {/* CivicShield Inclusive Impact */}
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="text-xs font-semibold text-slate-800">
-                Who could be affected? (CivicShield Inclusive Safety)
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-700 dark:bg-slate-800/60">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {r.whoAffected}
               </div>
               <div className="flex flex-wrap gap-2">
-                {COMMUNITY_OPTIONS.map((c) => {
-                  const selected = affectedCommunities.includes(c);
+                {COMMUNITY_OPTIONS.map((cm) => {
+                  const selected = affectedCommunities.includes(cm);
                   return (
                     <button
-                      key={c}
+                      key={cm}
                       type="button"
-                      onClick={() => toggleCommunity(c)}
+                      onClick={() => toggleCommunity(cm)}
                       className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-medium ${
                         selected
-                          ? 'border-civic-500 bg-civic-500 text-white'
-                          : 'border-slate-300 bg-white text-slate-700'
+                          ? 'border-civic-500 bg-civic-500 text-white dark:border-blue-600 dark:bg-blue-600'
+                          : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
                       }`}
                     >
-                      {AFFECTED_COMMUNITY_LABELS[c]}
+                      {s.communities[cm]}
                     </button>
                   );
                 })}
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Human Impact Summary
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {r.humanImpactLabel}
                 </label>
                 <input
                   type="text"
                   value={humanImpactSummary}
                   onChange={(e) => setHumanImpactSummary(e.target.value)}
-                  className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-slate-800">
+              <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-slate-800 dark:text-slate-200">
                 <input
                   type="checkbox"
                   checked={urgentHazard}
@@ -879,58 +954,55 @@ export function ReportPage({
                   className="h-4 w-4 rounded border-slate-300 text-red-600"
                 />
                 <AlertTriangle className="h-4 w-4 text-red-600" />
-                <span>
-                  Urgent physical hazard (e.g., open drain, live wire, collapsed walkway)
-                </span>
+                <span>{r.urgentCheck}</span>
               </label>
             </div>
 
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-civic-500 px-5 py-3 text-sm font-semibold text-white hover:bg-civic-600 disabled:opacity-50"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-civic-500 px-5 py-3 text-sm font-semibold text-white hover:bg-civic-600 disabled:opacity-50 dark:bg-civic-400 dark:text-slate-950 dark:hover:bg-civic-300"
             >
               {busy ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Checking nearby complaints within 100m...</span>
+                  <span>{r.checkingDuplicatesBtn}</span>
                 </>
               ) : (
-                <span>Check Nearby Duplicates &amp; Continue</span>
+                <span>{r.checkDuplicatesBtn}</span>
               )}
             </button>
           </form>
         )}
 
-        {/* STEP 3: CIVICMERGE DUPLICATE DETECTION */}
+        {/* STEP 3 */}
         {step === 'duplicates' && (
           <div className="mt-4 space-y-4">
             <button
               type="button"
               onClick={() => setStep('review')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-civic-600 hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-civic-500 hover:underline dark:text-blue-400"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Back to edit details
+              {r.backToReview}
             </button>
 
             {duplicates.length > 0 && (
               <div className="space-y-3">
-                <div className="rounded-lg border border-civic-200 bg-civic-50 p-3 text-sm text-civic-900">
-                  <strong>Possible existing complaints within {radiusMeters}m:</strong>{' '}
-                  Supporting an existing issue increases its priority without creating duplicate municipal paperwork.
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-100">
+                  {r.duplicateBanner} ({radiusMeters}m)
                 </div>
 
                 {duplicates.map((cand) => (
                   <div
                     key={cand.issue.id}
-                    className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5"
+                    className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-800"
                   >
                     <div className="flex gap-3">
                       <img
                         src={cand.issue.primaryImageUrl}
                         alt={cand.issue.title}
-                        className="h-20 w-20 shrink-0 rounded-lg border border-slate-200 object-cover"
+                        className="h-20 w-20 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -938,21 +1010,21 @@ export function ReportPage({
                             level={cand.issue.priority.level}
                             score={cand.issue.priority.score}
                           />
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                            {cand.distanceMeters} m away
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                            {cand.distanceMeters} {r.awaySuffix}
                           </span>
-                          <span className="text-xs text-slate-600">
-                            {cand.issue.supportCount} supports
+                          <span className="text-xs text-slate-600 dark:text-slate-300">
+                            {cand.issue.supportCount} {r.supportsSuffix}
                           </span>
                         </div>
-                        <h3 className="text-sm font-semibold text-slate-900">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                           {cand.issue.title}
                         </h3>
-                        <p className="flex items-center gap-1 text-xs text-slate-600">
+                        <p className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400">
                           <MapPin className="h-3 w-3 shrink-0" />
                           {cand.issue.location.addressLabel}
                         </p>
-                        <p className="text-xs text-civic-700">
+                        <p className="text-xs text-civic-500 dark:text-blue-400">
                           {cand.matchReason}
                         </p>
                       </div>
@@ -963,20 +1035,18 @@ export function ReportPage({
                         type="button"
                         disabled={busy}
                         onClick={() => handleSupportExisting(cand)}
-                        className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg bg-civic-500 px-4 py-2 text-xs font-semibold text-white hover:bg-civic-600 disabled:opacity-50"
+                        className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg bg-civic-500 px-4 py-2 text-xs font-semibold text-white hover:bg-civic-600 disabled:opacity-50 dark:bg-blue-600"
                       >
                         <ThumbsUp className="h-4 w-4" />
-                        <span>
-                          Support Existing (+ Attach Photo)
-                        </span>
+                        <span>{r.supportExistingBtn}</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => onOpenIssue(cand.issue.id)}
-                        className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
                       >
-                        Inspect
+                        {r.inspectBtn}
                       </button>
                     </div>
                   </div>
@@ -985,47 +1055,43 @@ export function ReportPage({
             )}
 
             {recurringMatches.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <History className="h-4 w-4 text-civic-600" />
-                  <span>Recurring Infrastructure Spot Notice</span>
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-700 dark:bg-slate-800/60">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <History className="h-4 w-4 text-civic-500 dark:text-blue-400" />
+                  <span>{r.recurringTitle}</span>
                 </div>
-                <p className="text-xs text-slate-600">
-                  A similar issue was previously marked resolved within {radiusMeters}m. Submitting this helps track recurring failures:
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {r.recurringDesc}
                 </p>
-                {recurringMatches.map((r) => (
+                {recurringMatches.map((rm) => (
                   <div
-                    key={r.issue.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    key={rm.issue.id}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
                   >
-                    <span className="font-medium text-slate-800">
-                      {r.issue.title} ({r.distanceMeters}m)
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {rm.issue.title} ({rm.distanceMeters}m)
                     </span>
                     <button
                       type="button"
-                      onClick={() => onOpenIssue(r.issue.id)}
-                      className="text-civic-600 hover:underline"
+                      onClick={() => onOpenIssue(rm.issue.id)}
+                      className="text-civic-500 hover:underline dark:text-blue-400"
                     >
-                      View
+                      {r.inspectBtn}
                     </button>
                   </div>
                 ))}
               </div>
             )}
 
-            <div className="border-t border-slate-200 pt-3">
+            <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
               <button
                 type="button"
                 disabled={busy}
-                onClick={submitNewComplaint}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                onClick={() => submitNewComplaint(false)}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
-                <CheckCircle2 className="h-4 w-4 text-civic-600" />
-                <span>
-                  {busy
-                    ? 'Submitting separate complaint...'
-                    : 'No, This Is a Separate Issue — Submit Complaint'}
-                </span>
+                <CheckCircle2 className="h-4 w-4 text-civic-500 dark:text-blue-400" />
+                <span>{busy ? r.submittingBtn : r.submitSeparateBtn}</span>
               </button>
             </div>
           </div>

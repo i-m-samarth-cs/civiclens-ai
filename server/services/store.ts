@@ -17,6 +17,7 @@ import type {
   EvidenceItem,
   IssueCategory,
   IssueStatus,
+  NotificationItem,
   PriorityFactors,
   PriorityLevel,
   PublicCivicIssue,
@@ -254,11 +255,45 @@ export interface CreateIssueInput {
   affectedCommunities: AffectedCommunity[];
   humanImpactSummary: string;
   priorityFactors: PriorityFactors;
+  clientSubmissionId?: string;
 }
 
 export async function createIssue(
   input: CreateIssueInput
 ): Promise<PublicCivicIssue> {
+  // Idempotency check to prevent accidental double submissions for the same client draft
+  if (input.clientSubmissionId) {
+    const cleanSubId = sanitizeText(input.clientSubmissionId, 80);
+    if (cleanSubId) {
+      if (!isUsingTestDb()) {
+        const db = getFirestoreDb();
+        const existingSnap = await db
+          .collection('issues')
+          .where('clientSubmissionId', '==', cleanSubId)
+          .limit(5)
+          .get();
+        const matched = existingSnap.docs
+          .map((d) => d.data() as CivicIssue)
+          .find((i) => i.reporterUid === input.reporterUid);
+        if (matched) {
+          const loaded = await getIssueById(matched.id, input.reporterUid);
+          if (loaded) return loaded;
+        }
+      } else {
+        const db = await readTestDb();
+        const existingIssue = Object.values(db.issues).find(
+          (i) =>
+            i.clientSubmissionId === cleanSubId &&
+            i.reporterUid === input.reporterUid
+        );
+        if (existingIssue) {
+          const loaded = await getIssueById(existingIssue.id, input.reporterUid);
+          if (loaded) return loaded;
+        }
+      }
+    }
+  }
+
   const id = `iss-${crypto.randomUUID().slice(0, 10)}`;
   const now = new Date().toISOString();
   const categoryMeta =
@@ -308,6 +343,9 @@ export async function createIssue(
     duplicateReportsPrevented: 0,
     evidenceCount: 1,
     followerCount: 1,
+    ...(input.clientSubmissionId
+      ? { clientSubmissionId: sanitizeText(input.clientSubmissionId, 80) }
+      : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -1464,4 +1502,58 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     byPriority,
     byDepartment,
   };
+}
+
+export async function listUserNotifications(
+  uid: string
+): Promise<NotificationItem[]> {
+  const { followedSet } = await getUserInteractions(uid);
+  const relevantIds = new Set<string>(followedSet);
+
+  const issuesMap = new Map<string, CivicIssue>();
+  let historyItems: StatusHistoryEntry[] = [];
+
+  if (!isUsingTestDb()) {
+    const db = getFirestoreDb();
+    const [mineSnap, histSnap] = await Promise.all([
+      db.collection('issues').where('reporterUid', '==', uid).get(),
+      db.collection('statusHistory').get(),
+    ]);
+    mineSnap.forEach((d) => {
+      const iss = d.data() as CivicIssue;
+      relevantIds.add(iss.id);
+      issuesMap.set(iss.id, iss);
+    });
+    if (relevantIds.size > 0) {
+      const allIssSnap = await db.collection('issues').get();
+      allIssSnap.forEach((d) => {
+        const iss = d.data() as CivicIssue;
+        if (relevantIds.has(iss.id)) issuesMap.set(iss.id, iss);
+      });
+    }
+    historyItems = histSnap.docs.map((d) => d.data() as StatusHistoryEntry);
+  } else {
+    const db = await readTestDb();
+    for (const iss of Object.values(db.issues)) {
+      if (iss.reporterUid === uid || relevantIds.has(iss.id)) {
+        relevantIds.add(iss.id);
+        issuesMap.set(iss.id, iss);
+      }
+    }
+    historyItems = Object.values(db.statusHistory);
+  }
+
+  return historyItems
+    .filter((h) => relevantIds.has(h.issueId) && h.fromStatus !== null)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, 25)
+    .map((h) => ({
+      id: h.id,
+      issueId: h.issueId,
+      issueTitle: issuesMap.get(h.issueId)?.title || 'Civic Complaint',
+      toStatus: h.toStatus,
+      reason: h.reason,
+      actorName: h.changedByName,
+      createdAt: h.createdAt,
+    }));
 }

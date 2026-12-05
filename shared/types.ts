@@ -188,6 +188,7 @@ export interface CivicIssue {
   duplicateReportsPrevented: number;
   evidenceCount: number;
   followerCount: number;
+  clientSubmissionId?: string;
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;
@@ -211,6 +212,16 @@ export interface DuplicateMatchCandidate {
   visualMatchConfidence?: number;
   matchReason: string;
   recommendedAction: 'support_existing' | 'possible_duplicate' | 'distinct';
+}
+
+export interface NotificationItem {
+  id: string;
+  issueId: string;
+  issueTitle: string;
+  toStatus: IssueStatus;
+  reason?: string;
+  actorName: string;
+  createdAt: string;
 }
 
 export interface DashboardStats {
